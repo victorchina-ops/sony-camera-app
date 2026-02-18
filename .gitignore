@@ -1,0 +1,24 @@
+# CMake build directory
+build/
+cmake-build-debug/
+cmake-build-release/
+
+# Visual Studio files
+.vscode/
+.vs/
+*.sln
+*.vcxproj
+*.vcxproj.user
+
+# Object files and executables
+*.obj
+*.exe
+*.dll
+*.lib
+*.pdb
+*.ilk
+*.exp
+
+# OS generated files
+.DS_Store
+Thumbs.db
