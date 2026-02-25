@@ -96,7 +96,102 @@ SCRSDK::CrError _setDeviceProperty(SCRSDK::CrDeviceHandle device_handle,
   return SCRSDK::SetDeviceProperty(device_handle, &devProp);
 }
 
-// Function to inspect settings
+// Helper to interpret and set values
+bool setCameraValue(SCRSDK::CrDeviceHandle device_handle,
+                    SCRSDK::CrDevicePropertyCode code, std::string targetDesc) {
+  SCRSDK::CrDeviceProperty prop;
+  if (_getDeviceProperty(device_handle, code, &prop) != SCRSDK::CrError_None) {
+    std::cout << "Failed to get property: 0x" << std::hex << code << "\n";
+    return false;
+  }
+
+  if (!prop.GetValues() || prop.GetValueSize() == 0) {
+    std::cout << "No settable values for property 0x" << std::hex << code
+              << "\n";
+    return false;
+  }
+
+  // Determine element size
+  int elemSize = 0;
+  switch (prop.GetValueType()) {
+  case SCRSDK::CrDataType_UInt32:
+    elemSize = 4;
+    break;
+  case SCRSDK::CrDataType_UInt16:
+    elemSize = 2;
+    break;
+  case SCRSDK::CrDataType_UInt64:
+    elemSize = 8;
+    break;
+  default:
+    elemSize = 4;
+    break;
+  }
+
+  int num = prop.GetValueSize() / elemSize;
+  CrInt8u *values = prop.GetValues();
+  CrInt64u targetValue = 0;
+  bool found = false;
+
+  std::cout << "Searching for " << targetDesc << " in property 0x" << std::hex
+            << code << "...\n";
+
+  for (int i = 0; i < num; i++) {
+    unsigned long long val = 0;
+    if (elemSize == 4)
+      val = ((uint32_t *)values)[i];
+    else if (elemSize == 2)
+      val = ((uint16_t *)values)[i];
+    else
+      val = ((uint64_t *)values)[i];
+
+    // Check match based on code
+    if (code == SCRSDK::CrDeviceProperty_IsoSensitivity) {
+      // ISO is simple integer match (e.g. 3200)
+      if (std::to_string(val) == targetDesc) {
+        targetValue = val;
+        found = true;
+        break;
+      }
+    } else if (code == SCRSDK::CrDeviceProperty_ShutterSpeed) {
+      // Shutter is (Denom << 16) | Num
+      // e.g. 1/500 -> 500 (HI) | 1 (LO) -> 0x01F40001
+      // TargetDesc format "1/500"
+      uint32_t num = val & 0xFFFF;
+      uint32_t den = (val >> 16) & 0xFFFF;
+      std::string valStr = std::to_string(num) + "/" + std::to_string(den);
+
+      // Simplify "10/1" to "10" if needed, but usually it's "1/500"
+      if (den == 1 && num != 1) { // e.g. 30" -> 30/1
+                                  // valStr is "30/1"
+                                  // If target is "30", we might want to match.
+                                  // But requested is "1/500"
+      }
+
+      if (valStr == targetDesc) {
+        targetValue = val;
+        found = true;
+        break;
+      }
+    }
+  }
+
+  if (found) {
+    std::cout << "Found match! Setting value: 0x" << std::hex << targetValue
+              << "\n";
+    SCRSDK::CrError err = _setDeviceProperty(device_handle, code, targetValue);
+    if (err == SCRSDK::CrError_None) {
+      std::cout << "Property set successfully.\n";
+      return true;
+    } else {
+      std::cout << "Failed to set property: 0x" << std::hex << err << "\n";
+    }
+  } else {
+    std::cout << "Value " << targetDesc << " not found in supported list.\n";
+  }
+  return false;
+}
+
 void inspectCameraSettings(SCRSDK::CrDeviceHandle device_handle) {
   std::cout << "\n--- Inspecting Camera Settings ---\n";
 
@@ -107,54 +202,6 @@ void inspectCameraSettings(SCRSDK::CrDeviceHandle device_handle) {
     std::cout << "Shutter Speed (0x0103):\n";
     std::cout << "  Current: 0x" << std::hex << prop.GetCurrentValue()
               << std::dec << "\n";
-
-    // List possible values
-    if (prop.GetValues() && prop.GetValueSize() > 0) {
-      int count = prop.GetValueSize() /
-                  sizeof(CrInt64u); // Assuming UInt64? usually properties are
-                                    // 64bit logic in getter
-      // Actually getSetDeviceProperty uses a helper to interpret types.
-      // Let's assume standard handling or just dump hex for now.
-      // The value is likely 32-bit (numerator/denominator) but passed as 64.
-
-      // Let's just print them all
-      // Accessing raw bytes might be safer
-      CrInt8u *values = prop.GetValues();
-      int elemSize = 0;
-      switch (prop.GetValueType()) {
-      case SCRSDK::CrDataType_UInt32:
-        elemSize = 4;
-        break;
-      case SCRSDK::CrDataType_UInt16:
-        elemSize = 2;
-        break;
-      case SCRSDK::CrDataType_UInt64:
-        elemSize = 8;
-        break;
-      default:
-        elemSize = 4;
-        break; // Guess
-      }
-
-      int num = prop.GetValueSize() / elemSize;
-      std::cout << "  Possible values (" << num << "): ";
-      for (int i = 0; i < num; i++) {
-        unsigned long long val = 0;
-        if (elemSize == 4)
-          val = ((uint32_t *)values)[i];
-        else if (elemSize == 2)
-          val = ((uint16_t *)values)[i];
-        else
-          val = ((uint64_t *)values)[i];
-
-        // Format for shutter: usually high 16 = den, low 16 = num?
-        // e.g. 1/500 -> 0x01F40001 (500, 1) or 0x000101F4
-        std::cout << "0x" << std::hex << val << " ";
-      }
-      std::cout << "\n";
-    }
-  } else {
-    std::cout << "Failed to get Shutter Speed property.\n";
   }
 
   // Check ISO (0x0104)
@@ -162,20 +209,6 @@ void inspectCameraSettings(SCRSDK::CrDeviceHandle device_handle) {
                          &prop) == SCRSDK::CrError_None) {
     std::cout << "ISO (0x0104):\n";
     std::cout << "  Current: " << std::dec << prop.GetCurrentValue() << "\n";
-    CrInt8u *values = prop.GetValues();
-    // ISO is usually UInt32 or UInt16, check type
-    int elemSize = (prop.GetValueType() == SCRSDK::CrDataType_UInt16) ? 2 : 4;
-    int num = prop.GetValueSize() / elemSize;
-    std::cout << "  Possible ISOs: ";
-    for (int i = 0; i < num; i++) {
-      unsigned long long val = 0;
-      if (elemSize == 4)
-        val = ((uint32_t *)values)[i];
-      else if (elemSize == 2)
-        val = ((uint16_t *)values)[i];
-      std::cout << val << " ";
-    }
-    std::cout << "\n";
   }
   std::cout << "--- End Inspection ---\n\n";
 }
@@ -436,18 +469,24 @@ int main() {
       enumCameraObjectInfo->GetCount() == 0) {
     std::cout << "No cameras found via discovery.\n";
     // Hardcoded Connection for 10.146.46.203
-    std::cout << "Using hardcoded IP: 10.146.46.203\n";
+    // Hardcoded Connection (Default, can be changed)
+    std::string ipStr = "10.146.46.203"; // REPLACE WITH YOUR CAMERA IP
+    std::cout << "Using hardcoded IP: " << ipStr << "\n";
+
+    // Parse IP string to uint32_t
     uint32_t ipAddress = 0;
-    // 10.146.46.203
-    // Little endian construction manually:
-    // 203 (0xCB) << 24? No, user input parsing was loop parts[i] << i*8
-    // parts[0]=10, parts[1]=146, parts[2]=46, parts[3]=203
-    // 10 | (146<<8) | (46<<16) | (203<<24)
-    // Let's verify standard IP packing.inet_addr usually does bytes in order.
-    // The loop used previously was:
-    // for (int i = 0; i < 4; ++i) { ipAddress |= (parts[i] << (i * 8)); }
-    // So:
-    ipAddress = 10 | (146 << 8) | (46 << 16) | (203 << 24);
+    int parts[4] = {0};
+    if (sscanf(ipStr.c_str(), "%d.%d.%d.%d", &parts[0], &parts[1], &parts[2],
+               &parts[3]) == 4) {
+      // Pack IP (Little Endian for SDK?)
+      // SDK usually expects network byte order or specific packing.
+      // Based on previous code: 10 | (146<<8)... this is Little Endian packing
+      // of bytes.
+      ipAddress =
+          parts[0] | (parts[1] << 8) | (parts[2] << 16) | (parts[3] << 24);
+    } else {
+      std::cout << "Invalid IP format.\n";
+    }
 
     unsigned char mac[6] = {0x34, 0x90, 0xea, 0xf5, 0x43, 0xe5};
     std::string ipStr = "10.146.46.203";
@@ -580,6 +619,19 @@ int main() {
         std::cout << "Camera connected successfully!\n";
 
         // Inspect Settings (to find the codes for 1/500 and ISO 3200)
+        inspectCameraSettings(device_handle);
+
+        // Set Custom Parameters
+        std::cout << "Action: Setting Camera Parameters...\n";
+        setCameraValue(device_handle, SCRSDK::CrDeviceProperty_IsoSensitivity,
+                       "3200");
+        setCameraValue(device_handle, SCRSDK::CrDeviceProperty_ShutterSpeed,
+                       "1/500");
+
+        // Wait a bit for settings to apply
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
+        // Verify Settings
         inspectCameraSettings(device_handle);
 
         // 3. Start Recording
